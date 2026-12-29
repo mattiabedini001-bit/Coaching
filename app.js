@@ -81,8 +81,19 @@
   function codeFromUrl() { try { return codeFromText(new URLSearchParams(location.search).get('c')); } catch (e) { return null; } }
   function clientLink(code) { const u = new URL('./', location.href); u.search = ''; u.hash = ''; return u.toString() + '?c=' + code; }
 
-  function logout(message) {
-    store.del(K.code); store.del(K.role); store.del(K.bundle);
+  /* quanti salvataggi non ancora inviati ci sono su questo dispositivo */
+  function unsentCount() { const o = store.get(K.outbox, {}) || {}; return Object.keys(o).reduce((n, c) => n + Object.keys(o[c] || {}).length, 0); }
+  /* toglie dalla copia locale i codici senza dati in sospeso */
+  function cleanOutbox() {
+    const o = store.get(K.outbox, null); if (!o) return;
+    Object.keys(o).forEach((c) => { if (!o[c] || !Object.keys(o[c]).length) delete o[c]; });
+    if (Object.keys(o).length) store.set(K.outbox, o); else store.del(K.outbox);
+  }
+  /* wipe = uscita voluntaria: sul dispositivo non resta nulla. Se invece è il codice a non valere più, i dati non inviati restano. */
+  function logout(message, wipe) {
+    store.del(K.code); store.del(K.role); store.del(K.bundle); store.del(K.view);
+    if (wipe) store.del(K.outbox); else cleanOutbox();
+    Object.keys(W.timers).forEach((k) => clearTimeout(W.timers[k])); W.timers = {}; W.dirty.clear();
     S.code = null; S.role = null; S.bundle = null; S.docs = {}; S.clienti = null; S.coachBundle = null; S.coachClient = null;
     S.loginError = message || '';
     try { if (location.search) history.replaceState(null, '', new URL('./', location.href).pathname); } catch (e) { /* ignora */ }
@@ -202,10 +213,12 @@
   const W = { dirty: new Set(), inflight: new Set(), timers: {}, backoff: 0 };
   function outbox() { const o = store.get(K.outbox, {}) || {}; return o[S.code] || {}; }
   function outboxSet(id, data) {
+    if (!S.code) return;   // uscita già avvenuta
     const o = store.get(K.outbox, {}) || {};
     o[S.code] = o[S.code] || {};
     if (data) o[S.code][id] = data; else delete o[S.code][id];
-    store.set(K.outbox, o);
+    if (!Object.keys(o[S.code]).length) delete o[S.code];
+    if (Object.keys(o).length) store.set(K.outbox, o); else store.del(K.outbox);
   }
   function touch(id) {
     const d = docsMap()[id]; if (!d) return;
@@ -463,7 +476,10 @@
 
   function renderFooter() {
     const confirm = S.ui.confirm === 'logout';
-    setHTML('footer', confirm
+    const n = confirm ? unsentCount() : 0;
+    setHTML('footer', n
+      ? '<div class="confirm"><span><strong>Attenzione: ' + (n === 1 ? 'una scheda non è ancora stata inviata' : n + ' schede non sono ancora state inviate') + '.</strong> Se esci adesso perdi quei dati. Annulla, collegati a internet e aspetta la scritta "Salvato".</span><div class="row"><button type="button" class="btn" data-act="cancel">Annulla</button><button type="button" class="btn danger" data-act="logout-yes" data-lose="1">Esci e perdi i dati</button></div></div>'
+      : confirm
       ? '<div class="confirm"><span>Uscire da questo telefono? Per rientrare servirà di nuovo il link o il codice.</span><div class="row"><button type="button" class="btn danger" data-act="logout-yes">Esci</button><button type="button" class="btn" data-act="cancel">Annulla</button></div></div>'
       : '<button type="button" class="btn link" data-act="logout">Esci</button>');
   }
@@ -787,8 +803,11 @@
     const act = btn.dataset.act;
 
     // comuni
-    if (act === 'logout') { S.ui.confirm = 'logout'; renderFooter(); return; }
-    if (act === 'logout-yes') { S.ui.confirm = null; logout(''); return; }
+    if (act === 'logout') { S.ui.confirm = 'logout'; flushAll(); renderFooter(); return; }
+    if (act === 'logout-yes') {
+      if (unsentCount() && btn.dataset.lose !== '1') { renderFooter(); return; }
+      S.ui.confirm = null; logout('', true); return;
+    }
     if (act === 'cancel') { S.ui.confirm = null; renderAll(true); return; }
     if (act === 'note') {
       const t = btn.dataset.target; S.openNotes['ex-' + t] = true;
@@ -933,6 +952,7 @@
   /* ---------- avvio ---------- */
   function start() {
     if (!/^https:\/\//.test(API) && !/^http:\/\/localhost/.test(API)) { go('setup'); return; }
+    cleanOutbox();
     const urlCode = codeFromUrl();
     const saved = store.get(K.code, null);
     const savedRole = store.get(K.role, null);
