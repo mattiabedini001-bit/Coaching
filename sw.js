@@ -1,5 +1,5 @@
 /* Service worker: tiene in memoria l'app per aprirla anche senza rete. I dati passano sempre dallo script Google. */
-const CACHE = 'scheda-v7';
+const CACHE = 'scheda-v8';
 const ASSETS = ['./', './index.html', './app.js', './style.css', './config.js', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'];
 
@@ -20,7 +20,8 @@ self.addEventListener('fetch', (e) => {
   e.respondWith(new Promise((resolve) => {
     let done = false;
     const timer = setTimeout(() => { fromCache().then((r) => { if (!done && r) { done = true; resolve(r); } }); }, 3500);
-    fetch(req).then((res) => {
+    // se l'indirizzo contiene ancora ?c=, la richiesta al server parte senza codice
+    fetch(url.search ? key : req).then((res) => {
       if (res && res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(key, copy)); }
       if (!done) { done = true; clearTimeout(timer); resolve(res); }
     }).catch(() => {

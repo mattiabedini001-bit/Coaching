@@ -44,7 +44,7 @@
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* spazio non disponibile */ } },
     del(k) { try { localStorage.removeItem(k); } catch (e) { /* ignora */ } }
   };
-  const K = { code: 'sc:code', role: 'sc:role', bundle: 'sc:bundle', outbox: 'sc:outbox', view: 'sc:view' };
+  const K = { code: 'sc:code', role: 'sc:role', bundle: 'sc:bundle', outbox: 'sc:outbox', view: 'sc:view', old: 'sc:old' };
 
   /* ---------- state ---------- */
   const S = {
@@ -78,8 +78,11 @@
 
   /* ---------- codice ---------- */
   function codeFromText(t) { const m = String(t || '').match(/[a-f0-9]{32,64}/i); return m ? m[0].toLowerCase() : null; }
-  function codeFromUrl() { try { return codeFromText(new URLSearchParams(location.search).get('c')); } catch (e) { return null; } }
-  function clientLink(code) { const u = new URL('./', location.href); u.search = ''; u.hash = ''; return u.toString() + '?c=' + code; }
+  /* il codice sta dopo #c= (il browser non lo invia al server); ?c= resta letto per i link e le icone già in uso */
+  function codeFromUrl() {
+    try { return codeFromText(new URLSearchParams(location.hash.slice(1)).get('c')) || codeFromText(new URLSearchParams(location.search).get('c')); } catch (e) { return null; }
+  }
+  function clientLink(code) { const u = new URL('./', location.href); u.search = ''; u.hash = ''; return u.toString() + '#c=' + code; }
 
   /* quanti salvataggi non ancora inviati ci sono su questo dispositivo */
   function unsentCount() { const o = store.get(K.outbox, {}) || {}; return Object.keys(o).reduce((n, c) => n + Object.keys(o[c] || {}).length, 0); }
@@ -92,11 +95,11 @@
   /* wipe = uscita voluntaria: sul dispositivo non resta nulla. Se invece è il codice a non valere più, i dati non inviati restano. */
   function logout(message, wipe) {
     store.del(K.code); store.del(K.role); store.del(K.bundle); store.del(K.view);
-    if (wipe) store.del(K.outbox); else cleanOutbox();
+    if (wipe) { store.del(K.outbox); store.del(K.old); } else { if (S.code) store.set(K.old, S.code); cleanOutbox(); }
     Object.keys(W.timers).forEach((k) => clearTimeout(W.timers[k])); W.timers = {}; W.dirty.clear();
     S.code = null; S.role = null; S.bundle = null; S.docs = {}; S.clienti = null; S.coachBundle = null; S.coachClient = null;
     S.loginError = message || '';
-    try { if (location.search) history.replaceState(null, '', new URL('./', location.href).pathname); } catch (e) { /* ignora */ }
+    try { if (location.search || location.hash) history.replaceState(null, '', new URL('./', location.href).pathname); } catch (e) { /* ignora */ }
     go('login');
   }
 
@@ -777,6 +780,12 @@
       if (r.role === 'coach') { S.role = 'coach'; S.clienti = r.clienti; S.lastSync = new Date().toISOString(); go('coach-home'); resumeCoachOutbox(); }
       else { S.role = 'cliente'; applyBundle(r.data); store.set(K.bundle, { code: code, data: r.data }); mergeOutbox(); go('client'); }
     } catch (e) {
+      if (e.code === 'codice') {
+        store.set(K.old, code);
+        // link non più valido, ma su questo telefono c'è già un accesso: si usa quello
+        const saved = store.get(K.code, null);
+        if (saved && saved !== code) { start(); return; }
+      }
       S.code = null;
       S.loginError = e.code === 'codice' ? 'Codice non valido o disattivato.' : 'Serve la connessione per il primo accesso. Riprova quando hai campo.';
       go('login');
@@ -956,7 +965,8 @@
     const urlCode = codeFromUrl();
     const saved = store.get(K.code, null);
     const savedRole = store.get(K.role, null);
-    if (urlCode && urlCode !== saved) { S.screen = 'boot'; enter(urlCode); return; }
+    // un'icona installata può contenere un codice sostituito: se c'è già un accesso, quel codice si ignora
+    if (urlCode && urlCode !== saved && !(saved && urlCode === store.get(K.old, null))) { S.screen = 'boot'; enter(urlCode); return; }
     S.code = saved;
     if (!S.code) { go('login'); return; }
     const role = savedRole && savedRole.code === S.code ? savedRole.role : null;
@@ -973,5 +983,7 @@
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
     window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => { /* app funziona anche senza */ }); });
   }
+  /* app già aperta: un nuovo link cambia solo la parte dopo #, quindi la pagina va ricaricata */
+  window.addEventListener('hashchange', () => { const c = codeFromUrl(); if (c && c !== S.code) location.reload(); });
   start();
 })();
