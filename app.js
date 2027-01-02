@@ -98,6 +98,15 @@
   }
   function clientLink(code) { const u = new URL('./', location.href); u.search = ''; u.hash = ''; return u.toString() + '#c=' + code; }
 
+  /* titolo del programma senza il nome del cliente, che è già scritto accanto ("Scheda — Nome C." → "Scheda") */
+  function programTitle(b) {
+    const title = String((b && b.config && b.config.title) || '').trim();
+    const name = String((b && b.cliente && b.cliente.nome) || '').trim().replace(/\.$/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (!title || !name) return title;
+    const SEP = '[\\s—–\\-·:,|(]+';
+    return title.replace(new RegExp('(^|' + SEP + ')((di|per)\\s+)?' + name + '\\.?\\)?(?=$|[^a-zà-ÿ0-9])', 'i'), '').replace(new RegExp('^' + SEP), '').trim();
+  }
+
   /* quanti salvataggi non ancora inviati ci sono su questo dispositivo */
   function unsentCount() { const o = store.get(K.outbox, {}) || {}; return Object.keys(o).reduce((n, c) => n + Object.keys(o[c] || {}).length, 0); }
   /* toglie dalla copia locale i codici senza dati in sospeso */
@@ -465,11 +474,11 @@
     const who = (a, ...lines) => '<div class="who"><strong>' + esc(a) + '</strong>' + lines.filter(Boolean).map((b) => '<small>' + esc(b) + '</small>').join('') + '</div>';
     if (S.screen === 'client') {
       const b = S.bundle || {}; const cfg = b.config || {};
-      setHTML('hdr', who(cfg.title || APP_NAME, [b.cliente && b.cliente.nome, cfg.subtitle].filter(Boolean).join(', ')) + status);
+      setHTML('hdr', who(programTitle(b) || APP_NAME, [b.cliente && b.cliente.nome, cfg.subtitle].filter(Boolean).join(', ')) + status);
     } else if (S.screen === 'coach-home') {
       setHTML('hdr', '<div class="who"><small>Area coach</small><h1>I tuoi clienti</h1>' + (S.lastSync ? '<p>Aggiornato ' + esc(stamp(S.lastSync)) + '</p>' : '') + '</div>' + status);
     } else if (S.screen === 'coach-client') {
-      const b = S.coachBundle; const title = (b && b.config && b.config.title) || '';
+      const b = S.coachBundle; const title = programTitle(b);
       if (S.coachView === 'day') setHTML('hdr', back('Torna al riepilogo') + who(b ? b.cliente.nome : 'Caricamento…', title) + status);
       else setHTML('hdr', back('Tutti i clienti') + who(b ? b.cliente.nome : 'Caricamento…', title) + status +
         '<button type="button" class="ic" data-act="c-refresh" aria-label="Aggiorna">' + ic('ref') + '</button>');
@@ -725,6 +734,7 @@
       if (known && known._stato === 'pubblicata') return 'Attenzione: ' + wdesc + ' per ' + name + ' è già pubblicata. Salvando la sostituisci e il cliente vede subito la nuova versione.';
       return wdesc + ' per ' + name + ', salvata come bozza: il cliente non la vede finché non la pubblichi.';
     }
+    if (p.tipo === 'titolo') return 'Nuovo titolo del programma di ' + p.nome + ': "' + p.titolo + '". Istruzioni, regole e dati restano come sono.';
     if (p.tipo === 'config') return 'Nuove istruzioni e regole generali per ' + p.cliente + '.';
     return 'Contenuto sconosciuto.';
   }
@@ -734,8 +744,14 @@
     if (a < 0 || b <= a) throw new Error('Non trovo il blocco da importare: incolla tutto il testo che ti ha dato Claude.');
     let p;
     try { p = JSON.parse(t.slice(a, b + 1)); } catch (e) { throw new Error('Il blocco è incompleto o modificato: copialo di nuovo per intero.'); }
-    if (!p || !['cliente', 'settimana', 'config'].includes(p.tipo)) throw new Error('Questo blocco non è da importare (forse è un\'esportazione per Claude).');
+    if (!p || !['cliente', 'settimana', 'config', 'titolo'].includes(p.tipo)) throw new Error('Questo blocco non è da importare (forse è un\'esportazione per Claude).');
     if ((p.tipo === 'settimana' || p.tipo === 'config') && !p.cliente) throw new Error('Nel blocco manca il cliente.');
+    if (p.tipo === 'titolo') {
+      const cl = (S.clienti || []).find((x) => x.id === p.cliente || x.nome === p.cliente);
+      if (!cl) throw new Error('Non trovo il cliente "' + String(p.cliente || '') + '".');
+      if (!String(p.titolo || '').trim()) throw new Error('Nel blocco manca il titolo.');
+      p = { tipo: 'titolo', cliente: cl.id, nome: cl.nome, titolo: String(p.titolo).trim().slice(0, 80) };
+    }
     return p;
   }
 
@@ -964,10 +980,16 @@
       if (!u.parsed) return;
       u.busy = true; renderAll(true);
       try {
-        const r = await api('importa', { payload: u.parsed });
+        let payload = u.parsed;
+        if (payload.tipo === 'titolo') {
+          const now = await api('cliente', { cliente: payload.cliente });
+          payload = { tipo: 'config', cliente: payload.cliente, config: Object.assign({}, now.data.config, { title: payload.titolo }) };
+          u.doneMsg = 'Titolo aggiornato.';
+        }
+        const r = await api('importa', { payload: payload });
         u.busy = false; u.importOpen = false; u.parsed = null; u.importText = ''; u.importError = '';
-        if (r.cliente) { S.coachClient = r.cliente; S.coachBundle = null; S.coachMeta = null; u.copied = r.tipo === 'cliente' ? 'Cliente creato. Controlla la bozza, pubblicala e poi copia il link da mandargli.' : ''; go('coach-client'); await loadCoachClient(r.cliente); if (r.settimana) { S.weekId = r.settimana.id; renderAll(true); } }
-      } catch (e) { u.busy = false; u.parsed = null; u.importError = e.message || 'Errore durante il salvataggio.'; renderAll(true); }
+        if (r.cliente) { S.coachClient = r.cliente; S.coachBundle = null; S.coachMeta = null; u.copied = r.tipo === 'cliente' ? 'Cliente creato. Controlla la bozza, pubblicala e poi copia il link da mandargli.' : u.doneMsg || ''; u.doneMsg = ''; go('coach-client'); await loadCoachClient(r.cliente); if (r.settimana) { S.weekId = r.settimana.id; renderAll(true); } }
+      } catch (e) { u.busy = false; u.parsed = null; u.doneMsg = ''; u.importError = e.message || 'Errore durante il salvataggio.'; renderAll(true); }
       return;
     }
     if (act === 'c-copylink') {
