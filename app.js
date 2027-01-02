@@ -471,7 +471,7 @@
     } else if (S.screen === 'coach-client') {
       const b = S.coachBundle; const title = (b && b.config && b.config.title) || '';
       if (S.coachView === 'day') setHTML('hdr', back('Torna al riepilogo') + who(b ? b.cliente.nome : 'Caricamento…', title) + status);
-      else setHTML('hdr', back('Tutti i clienti') + who(b ? b.cliente.nome : 'Caricamento…', title, S.lastSync ? 'Aggiornato ' + stamp(S.lastSync) : '') + status +
+      else setHTML('hdr', back('Tutti i clienti') + who(b ? b.cliente.nome : 'Caricamento…', title) + status +
         '<button type="button" class="ic" data-act="c-refresh" aria-label="Aggiorna">' + ic('ref') + '</button>');
     }
     renderStatus();
@@ -485,7 +485,7 @@
       if (!S.online) { cls = 'busy'; txt = pending ? 'Offline · dati sul telefono' : 'Offline'; }
       else if (pending && S.netError) { cls = 'busy'; txt = 'Non inviato · riprovo'; }
       else if (pending) { cls = 'busy'; txt = 'Salvataggio…'; }
-      else if (S.ui.busy) { cls = 'busy'; txt = 'Aggiorno…'; } else { cls = 'ok'; txt = S.screen === 'coach-client' && S.coachBundle ? 'Salvato' : 'Collegato'; }
+      else if (S.ui.busy || S.ui.refreshing) { cls = 'busy'; txt = 'Aggiorno…'; } else { cls = 'ok'; txt = S.screen === 'coach-client' && S.coachBundle ? 'Salvato' : 'Collegato'; }
     } else {
       const pending = W.dirty.size + W.inflight.size;
       if (S.readOnly) { cls = 'bad'; txt = 'Sola lettura'; }
@@ -947,7 +947,11 @@
     if (act === 'c-open') { S.coachClient = btn.dataset.id; S.coachBundle = null; S.coachMeta = null; u.copied = ''; u.msg = ''; u.confirm = null; go('coach-client'); loadCoachClient(S.coachClient); return; }
     if (act === 'c-back' && S.coachView === 'day') { S.coachView = 'sum'; renderAll(true); window.scrollTo(0, 0); return; }
     if (act === 'c-back') { S.coachClient = null; S.coachBundle = null; u.copied = ''; u.msg = ''; u.confirm = null; u.importOpen = false; go('coach-home'); refreshCoachList(); return; }
-    if (act === 'c-refresh') { u.msg = ''; if (S.screen === 'coach-home') refreshCoachList(); else loadCoachClient(S.coachClient); return; }
+    if (act === 'c-refresh') { u.msg = ''; S.ui.refreshing = true; renderStatus();
+      const min = new Promise((ok) => setTimeout(ok, 500));
+      await Promise.all([S.screen === 'coach-home' ? refreshCoachList() : loadCoachClient(S.coachClient), min]);
+      S.ui.refreshing = false; renderStatus(); return;
+    }
     if (act === 'c-import-open') { u.importOpen = true; u.importText = ''; u.parsed = null; u.importError = ''; renderAll(true); const t = $('importText'); if (t) t.focus(); return; }
     if (act === 'c-import-close') { u.importOpen = false; u.parsed = null; u.importError = ''; renderAll(true); return; }
     if (act === 'c-import-reset') { u.parsed = null; renderAll(true); return; }
