@@ -28,6 +28,8 @@
   const fmt = (n) => (n == null || n === '' ? '' : String(n).replace('.', ','));
   const GG = ['dom', 'lun', 'mar', 'mer', 'gio', 'ven', 'sab'];
   const MM = ['gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago', 'set', 'ott', 'nov', 'dic'];
+  /* "28 dicembre – 3 gennaio" → "28 dic – 3 gen": solo a schermo, il programma resta com'è */
+  const shortMonths = (t) => String(t || '').replace(/\b(gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre)\b/gi, (m) => m.slice(0, 3));
   function parseISO(s) { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s || ''); return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null; }
   function shortDate(s) { const d = parseISO(s); return d ? d.getDate() + ' ' + MM[d.getMonth()] : ''; }
   function longDate(s) { const d = parseISO(s); return d ? GG[d.getDay()] + ' ' + d.getDate() + ' ' + MM[d.getMonth()] : ''; }
@@ -460,7 +462,7 @@
   function renderHeader() {
     const status = '<span class="status" id="status" role="status"></span>';
     const back = (label) => '<button type="button" class="ic" data-act="c-back" aria-label="' + label + '">' + ic('back') + '</button>';
-    const who = (a, b) => '<div class="who"><strong>' + esc(a) + '</strong>' + (b ? '<small>' + esc(b) + '</small>' : '') + '</div>';
+    const who = (a, ...lines) => '<div class="who"><strong>' + esc(a) + '</strong>' + lines.filter(Boolean).map((b) => '<small>' + esc(b) + '</small>').join('') + '</div>';
     if (S.screen === 'client') {
       const b = S.bundle || {}; const cfg = b.config || {};
       setHTML('hdr', who(cfg.title || APP_NAME, [b.cliente && b.cliente.nome, cfg.subtitle].filter(Boolean).join(', ')) + status);
@@ -469,7 +471,7 @@
     } else if (S.screen === 'coach-client') {
       const b = S.coachBundle; const title = (b && b.config && b.config.title) || '';
       if (S.coachView === 'day') setHTML('hdr', back('Torna al riepilogo') + who(b ? b.cliente.nome : 'Caricamento…', title) + status);
-      else setHTML('hdr', back('Tutti i clienti') + who(b ? b.cliente.nome : 'Caricamento…', [title, S.lastSync ? 'aggiornato ' + stamp(S.lastSync) : ''].filter(Boolean).join(', ')) + status +
+      else setHTML('hdr', back('Tutti i clienti') + who(b ? b.cliente.nome : 'Caricamento…', title, S.lastSync ? 'Aggiornato ' + stamp(S.lastSync) : '') + status +
         '<button type="button" class="ic" data-act="c-refresh" aria-label="Aggiorna">' + ic('ref') + '</button>');
     }
     renderStatus();
@@ -532,8 +534,8 @@
     const many = c.weeks.length > 1;
     const nav = (x, icon, label) => '<button type="button" class="ic" aria-label="' + label + '"' + (x ? ' data-week="' + esc(x.id) + '"' : ' disabled') + '>' + ic(icon) + '</button>';
     el.innerHTML = (many ? nav(c.weeks[i - 1], 'back', 'Settimana precedente') : '') +
-      '<label class="lab"><span class="t"><b>' + esc(w.label || w.id) + '</b> ' + esc((w.dates || '') + draft(w)) + '</span>' +
-      (many ? ic('chev') + '<select id="weekSel" aria-label="Scegli la settimana">' + c.weeks.map((x) => '<option value="' + esc(x.id) + '"' + (x.id === w.id ? ' selected' : '') + '>' + esc((x.label || x.id) + (x.dates ? ', ' + x.dates : '') + draft(x)) + '</option>').join('') + '</select>' : '') +
+      '<label class="lab"><span class="t"><b>' + esc(w.label || w.id) + '</b> ' + esc(shortMonths(w.dates) + draft(w)) + '</span>' +
+      (many ? ic('chev') + '<select id="weekSel" aria-label="Scegli la settimana">' + c.weeks.map((x) => '<option value="' + esc(x.id) + '"' + (x.id === w.id ? ' selected' : '') + '>' + esc((x.label || x.id) + (x.dates ? ', ' + shortMonths(x.dates) : '') + draft(x)) + '</option>').join('') + '</select>' : '') +
       '</label>' + (many ? nav(c.weeks[i + 1], 'chev', 'Settimana successiva') : '');
   }
   function renderNotes(c, w) {
