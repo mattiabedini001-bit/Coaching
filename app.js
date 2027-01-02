@@ -37,6 +37,16 @@
     const p = (n) => String(n).padStart(2, '0');
     return d.getDate() + ' ' + MM[d.getMonth()] + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
   }
+  const ICONS = {
+    check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>', chev: '<path d="M9 5l7 7-7 7"/>', back: '<path d="M15 5l-7 7 7 7"/>',
+    ref: '<path d="M20 11a8 8 0 1 0-2 6.5M20 4v7h-7"/>', warn: '<path d="M12 4L2.8 20h18.4zM12 10v4.5M12 17.4v.1"/>',
+    cal: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/>',
+    copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/>',
+    paste: '<path d="M12 4v11M7.5 11l4.5 4.5 4.5-4.5M5 20h14"/>', info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.8v.1"/>',
+    list: '<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.1M4.5 12h.1M4.5 18h.1"/>'
+  };
+  const ic = (n) => '<svg class="i" viewBox="0 0 24 24" aria-hidden="true">' + ICONS[n] + '</svg>';
+  const chev = '<span class="chev">' + ic('chev') + '</span>';
   const weekNum = (id) => { const m = /^w(\d+)$/.exec(id || ''); return m ? Number(m[1]) : 0; };
 
   const store = {
@@ -56,7 +66,9 @@
     clienti: null, coachClient: null, coachBundle: null, coachMeta: null, lastSync: '',
     ui: { importOpen: false, importText: '', parsed: null, importError: '', confirm: null, msg: '', busy: false },
     // vista
-    weekId: null, dayId: null, weekManual: false, openNotes: {}, needsRender: false, loginError: ''
+    weekId: null, dayId: null, weekManual: false, openNotes: {}, needsRender: false, loginError: '',
+    openFor: null, openEx: '',   // esercizio aperto nella seduta mostrata
+    coachView: 'sum'             // scheda del cliente (coach): 'sum' = riepilogo, 'day' = seduta aperta
   };
   const savedView = store.get(K.view, null);
 
@@ -173,25 +185,43 @@
     }
     return out.filter((f) => FIELD_META[f] && f !== 'rpe' && f !== 'rir');
   }
-  function exComplete(ex, entry) {
-    if (!entry) return false;
-    if (!ex.log) return !!entry.done;
-    return (entry.sets || []).some((s) => s && ['reps', 'sec', 'reps_sx', 'reps_dx', 'sec_sx', 'sec_dx'].some((k) => s[k] != null));
+  /* serie da compilare e serie con almeno un valore (il solo peso non basta) */
+  const setCount = (ex) => Math.max(1, Math.min(10, (ex.log && ex.log.n) || 3));
+  const filledSets = (entry) => ((entry && Array.isArray(entry.sets)) ? entry.sets : []).filter((s) => s && ['reps', 'sec', 'reps_sx', 'reps_dx', 'sec_sx', 'sec_dx'].some((k) => s[k] != null)).length;
+  /* 'd' = fatto, 'p' = iniziato, '' = da fare */
+  function exState(ex, entry) {
+    if (!ex.log) return entry && entry.done ? 'd' : '';
+    const n = filledSets(entry);
+    return n >= setCount(ex) ? 'd' : n ? 'p' : '';
   }
-  function dayProgress(c, w, day) {
-    const doc = c.docs[w.id + '_' + day.id];
-    const exs = day.exercises || [];
-    return { done: exs.filter((ex) => exComplete(ex, doc && doc.ex && doc.ex[ex.key])).length, total: exs.length, doc: doc };
+  const dayStates = (day, doc) => (day.exercises || []).map((ex) => exState(ex, doc && doc.ex && doc.ex[ex.key]));
+  const segBar = (st) => '<span class="sgm">' + st.map((x) => '<i class="' + x + '"></i>').join('') + '</span>';
+  const doneText = (st) => st.filter((x) => x === 'd').length + ' di ' + st.length + ' esercizi';
+  /* una serie in breve: "20 × 10", "14 × 10/9", "30 s" */
+  function setText(s) {
+    if (!s) return '';
+    const two = (a, b) => (a == null ? '–' : fmt(a)) + '/' + (b == null ? '–' : fmt(b));
+    const kg = s.kg != null ? fmt(s.kg) : '';
+    let v = '';
+    if (s.reps_sx != null || s.reps_dx != null) v = two(s.reps_sx, s.reps_dx);
+    else if (s.sec_sx != null || s.sec_dx != null) v = two(s.sec_sx, s.sec_dx) + ' s';
+    else if (s.sec != null) v = fmt(s.sec) + ' s';
+    else if (s.reps != null) v = fmt(s.reps);
+    return kg && v ? kg + ' × ' + v : kg ? kg + ' kg' : v;
   }
-  function setSummary(entry) {
-    if (!entry || !Array.isArray(entry.sets)) return '';
-    return entry.sets.filter((s) => s && Object.values(s).some((v) => v != null)).map((s) => {
-      const kg = s.kg != null ? fmt(s.kg) + ' kg × ' : '';
-      if (s.reps_sx != null || s.reps_dx != null) return kg + fmt(s.reps_sx) + '/' + fmt(s.reps_dx);
-      if (s.sec != null) return fmt(s.sec) + ' s';
-      if (s.sec_sx != null || s.sec_dx != null) return fmt(s.sec_sx) + '/' + fmt(s.sec_dx) + ' s';
-      return kg + fmt(s.reps) + (s.rpe != null ? ' @' + fmt(s.rpe) : '');
-    }).join(' · ');
+  function exSubline(ex, entry) {
+    const st = exState(ex, entry);
+    if (st === 'd' && ex.log) return entry.sets.map(setText).filter(Boolean).join(', ');
+    if (st === 'p') return filledSets(entry) + ' di ' + setCount(ex) + ' serie fatte';
+    return [ex.sets, ex.rpe, ex.rest && ex.rest !== '—' ? 'rec. ' + ex.rest : ''].filter(Boolean).join(', ');
+  }
+  /* un superset si apre e si chiude come un blocco solo */
+  function exGroup(day, key) {
+    const e = (day && day.exercises) || []; let i = e.findIndex((x) => x.key === key); if (i < 0) return [];
+    let j = i;
+    while (i > 0 && e[i].superset) i--;
+    while (e[j + 1] && e[j + 1].superset) j++;
+    return e.slice(i, j + 1).map((x) => x.key);
   }
   function previousFor(c, w, dayId, key) {
     const pubs = c.weeks.filter((x) => x._stato === 'pubblicata' || !c.coach);
@@ -205,8 +235,8 @@
       const days = [dayId].concat((prev.days || []).map((d) => d.id).filter((d) => d !== dayId));
       for (const d of days) {
         const doc = c.docs[prev.id + '_' + d];
-        const s = doc && doc.ex && setSummary(doc.ex[key]);
-        if (s) return { week: prev, text: s };
+        const e = doc && doc.ex && doc.ex[key];
+        if (filledSets(e)) return { week: prev, sets: e.sets };
       }
     }
     return null;
@@ -300,7 +330,7 @@
     sumTimer = setTimeout(() => {
       if (S.screen !== 'coach-client') return;
       const a = document.activeElement; if (a && a.id === 'coachText') return;
-      const c = ctx(); const w = curWeek(c); if (w) { renderSummary(c, w); renderDayTabs(c, w); }
+      const c = ctx(); const w = curWeek(c); if (w) { if (S.coachView === 'sum') renderSummary(c, w); else renderDayTabs(c, w); }
     }, 700);
   }
   function mergeOutbox() {
@@ -355,7 +385,7 @@
       const r = await api('cliente', { cliente: id });
       if (S.coachClient !== id) return;
       S.coachBundle = r.data; S.coachMeta = { codice: r.codice, attivo: r.attivo }; S.lastSync = new Date().toISOString();
-      mergeCoachOutbox();
+      mergeCoachOutbox(); keepPendingNote();
       if (silent) requestRender(); else renderAll(true);
     } catch (e) { coachError(e); }
   }
@@ -371,14 +401,16 @@
   function requestRender() { if (isEditing()) { S.needsRender = true; return; } renderAll(); }
   document.addEventListener('focusout', () => setTimeout(() => { if (S.needsRender && !isEditing()) renderAll(); }, 250));
 
-  function go(screen) { S.screen = screen; S.weekId = null; S.dayId = null; S.weekManual = false; renderAll(true); }
+  function go(screen) { S.screen = screen; S.weekId = null; S.dayId = null; S.weekManual = false; S.coachView = 'sum'; S.openFor = null; renderAll(true); window.scrollTo(0, 0); }
 
+  const HEAD = '<header class="hd"><div class="pg"><div class="top" id="hdr"></div><nav class="wk" id="weekTabs" aria-label="Settimane"></nav><nav class="days" id="dayTabs" aria-label="Sedute"></nav></div></header><div class="pg" id="banner"></div>';
+  const BAR = '<div class="pg footer" id="footer"></div><div class="bar" id="bar" hidden></div>';
   const SHELLS = {
-    login: '<div id="login"></div>',
-    setup: '<div id="login"></div>',
-    client: '<header class="header" id="hdr"></header><div id="banner"></div><nav class="phase-tabs" id="weekTabs" aria-label="Settimane"></nav><section class="phase-info" id="weekInfo" hidden></section><div id="coachNote"></div><div id="notes"></div><nav class="day-tabs" id="dayTabs" aria-label="Sedute"></nav><main class="day-view" id="dayView"></main><div class="footer" id="footer"></div>',
-    'coach-home': '<header class="header" id="hdr"></header><div id="banner"></div><div id="tools"></div><div class="client-list" id="clientList"></div><div class="footer" id="footer"></div>',
-    'coach-client': '<header class="header" id="hdr"></header><div id="banner"></div><div id="tools"></div><nav class="phase-tabs" id="weekTabs" aria-label="Settimane"></nav><div id="draftBar"></div><div id="summary"></div><section class="phase-info" id="weekInfo" hidden></section><div id="notes"></div><nav class="day-tabs" id="dayTabs" aria-label="Sedute"></nav><main class="day-view" id="dayView"></main><div class="footer" id="footer"></div>'
+    login: '<div class="lo" id="login"></div>',
+    setup: '<div class="lo" id="login"></div>',
+    client: HEAD + '<main class="pg" id="dayView"></main>' + BAR,
+    'coach-home': '<header class="hd home"><div class="pg"><div class="top" id="hdr"></div></div></header><div class="home-pg"><div class="pg" id="banner"></div><div class="pg"><div class="tools" id="tools"></div><div class="client-list" id="clientList"></div></div><div class="pg footer" id="footer"></div></div>',
+    'coach-client': HEAD + '<div class="pg" id="coachSum"><div id="draftBar"></div><div id="tools"></div><div id="summary"></div><div id="access"></div></div><main class="pg" id="dayView"></main><div class="bar" id="bar" hidden></div>'
   };
   function ensureShell() {
     if (S.shell === S.screen) return;
@@ -396,46 +428,50 @@
     if (S.screen === 'boot') return;
     renderHeader(); renderBanner();
     if (S.screen === 'coach-home') return renderCoachHome();
-    const c = ctx();
-    if (!c.b) { ['weekTabs', 'dayTabs', 'dayView', 'notes'].forEach((id) => setHTML(id, '')); renderFooter(); if (S.screen === 'coach-client') renderClientTools(); return; }
+    const c = ctx(); const coach = S.screen === 'coach-client';
+    if (!c.b) { ['dayTabs', 'dayView', 'weekTabs', 'summary', 'access', 'draftBar'].forEach((id) => setHTML(id, '')); $('bar').hidden = true; renderFooter(); if (coach) renderClientTools(); return; }
     pickWeek(c);
     const w = curWeek(c);
     if (w) pickDay(c, w);
     renderWeekTabs(c);
-    if (S.screen === 'coach-client') { renderClientTools(); renderDraftBar(c, w); renderSummary(c, w); }
-    else renderCoachNote(w);
-    renderWeekInfo(w); renderNotes(c, w); renderDayTabs(c, w); renderDay(c, w); renderFooter();
+    const sum = coach && (S.coachView === 'sum' || !w);
+    if (coach) $('coachSum').hidden = !sum;
+    $('dayView').hidden = sum; $('dayTabs').hidden = sum;
+    if (sum) { renderDraftBar(c, w); renderClientTools(); renderSummary(c, w); $('bar').hidden = true; }
+    else { renderDayTabs(c, w); renderDay(c, w); renderBar(c, w); }
+    renderFooter();
   }
 
+  const LOGO = '<div class="db"><svg viewBox="0 0 120 44" aria-hidden="true"><path d="M30 22h60M22 6v32M98 6v32M8 13v18M112 13v18"/></svg></div>';
   function renderSetup() {
-    setHTML('login', '<div class="login"><h1>' + esc(APP_NAME) + '</h1><div class="banner warn"><strong>App non ancora collegata.</strong> Inserisci l\'indirizzo dello script Google nel file config.js, come indicato nella guida.</div></div>');
+    setHTML('login', LOGO + '<h1>' + esc(APP_NAME) + '</h1><p><strong>App non ancora collegata.</strong> Inserisci l\'indirizzo dello script Google nel file config.js, come indicato nella guida.</p>');
   }
 
   function renderLogin() {
-    setHTML('login', '<form class="login" id="loginForm" autocomplete="off">' +
+    setHTML('login', LOGO + '<form id="loginForm" autocomplete="off">' +
       '<h1>' + esc(APP_NAME) + '</h1>' +
       '<p>Incolla il link o il codice che ti ha mandato ' + esc(COACH) + '.</p>' +
-      '<div class="field"><label for="codeInput">Link o codice</label><input type="text" id="codeInput" autocapitalize="off" spellcheck="false" placeholder="https://… oppure il codice"></div>' +
+      '<label class="lb" for="codeInput">Link o codice</label><input type="text" id="codeInput" autocapitalize="off" spellcheck="false" placeholder="https://… oppure il codice">' +
       (S.loginError ? '<p class="err" role="alert">' + esc(S.loginError) + '</p>' : '') +
-      '<button type="submit" class="btn primary" id="loginBtn">Entra</button>' +
+      '<button type="submit" class="btn wide" id="loginBtn">Entra</button>' +
       '</form>');
   }
 
   function renderHeader() {
-    let eyebrow = '', title = '', sub = '', back = '';
+    const status = '<span class="status" id="status" role="status"></span>';
+    const back = (label) => '<button type="button" class="ic" data-act="c-back" aria-label="' + label + '">' + ic('back') + '</button>';
+    const who = (a, b) => '<div class="who"><strong>' + esc(a) + '</strong>' + (b ? '<small>' + esc(b) + '</small>' : '') + '</div>';
     if (S.screen === 'client') {
       const b = S.bundle || {}; const cfg = b.config || {};
-      eyebrow = b.cliente ? 'Programma di ' + b.cliente.nome : APP_NAME;
-      title = cfg.title || APP_NAME; sub = cfg.subtitle || '';
+      setHTML('hdr', who(cfg.title || APP_NAME, [b.cliente && b.cliente.nome, cfg.subtitle].filter(Boolean).join(', ')) + status);
     } else if (S.screen === 'coach-home') {
-      eyebrow = 'Area coach'; title = 'I tuoi clienti'; sub = S.lastSync ? 'Aggiornato ' + stamp(S.lastSync) : '';
+      setHTML('hdr', '<div class="who"><small>Area coach</small><h1>I tuoi clienti</h1>' + (S.lastSync ? '<p>Aggiornato ' + esc(stamp(S.lastSync)) + '</p>' : '') + '</div>' + status);
     } else if (S.screen === 'coach-client') {
-      const b = S.coachBundle;
-      back = '<button type="button" class="btn link back" data-act="c-back">← Tutti i clienti</button>';
-      eyebrow = 'Area coach'; title = b ? b.cliente.nome : 'Caricamento…';
-      sub = b ? ((b.config && b.config.title) || '') + (S.lastSync ? ' · aggiornato ' + stamp(S.lastSync) : '') : '';
+      const b = S.coachBundle; const title = (b && b.config && b.config.title) || '';
+      if (S.coachView === 'day') setHTML('hdr', back('Torna al riepilogo') + who(b ? b.cliente.nome : 'Caricamento…', title) + status);
+      else setHTML('hdr', back('Tutti i clienti') + who(b ? b.cliente.nome : 'Caricamento…', [title, S.lastSync ? 'aggiornato ' + stamp(S.lastSync) : ''].filter(Boolean).join(', ')) + status +
+        '<button type="button" class="ic" data-act="c-refresh" aria-label="Aggiorna">' + ic('ref') + '</button>');
     }
-    setHTML('hdr', '<div>' + back + '<p class="eyebrow">' + esc(eyebrow) + '</p><h1>' + esc(title) + '</h1>' + (sub ? '<p class="sub">' + esc(sub) + '</p>' : '') + '</div><span class="status" id="status" role="status"></span>');
     renderStatus();
   }
 
@@ -481,7 +517,7 @@
     const confirm = S.ui.confirm === 'logout';
     const n = confirm ? unsentCount() : 0;
     setHTML('footer', n
-      ? '<div class="confirm"><span><strong>Attenzione: ' + (n === 1 ? 'una scheda non è ancora stata inviata' : n + ' schede non sono ancora state inviate') + '.</strong> Se esci adesso perdi quei dati. Annulla, collegati a internet e aspetta la scritta "Salvato".</span><div class="row"><button type="button" class="btn" data-act="cancel">Annulla</button><button type="button" class="btn danger" data-act="logout-yes" data-lose="1">Esci e perdi i dati</button></div></div>'
+      ? '<div class="confirm" role="alert"><span><strong>Attenzione: ' + (n === 1 ? 'una scheda non è ancora stata inviata' : n + ' schede non sono ancora state inviate') + '.</strong> Se esci adesso perdi quei dati. Annulla, collegati a internet e aspetta la scritta "Salvato".</span><div class="row"><button type="button" class="btn" data-act="cancel">Annulla</button><button type="button" class="btn danger" data-act="logout-yes" data-lose="1">Esci e perdi i dati</button></div></div>'
       : confirm
       ? '<div class="confirm"><span>Uscire da questo telefono? Per rientrare servirà di nuovo il link o il codice.</span><div class="row"><button type="button" class="btn danger" data-act="logout-yes">Esci</button><button type="button" class="btn" data-act="cancel">Annulla</button></div></div>'
       : '<button type="button" class="btn link" data-act="logout">Esci</button>');
@@ -490,147 +526,177 @@
   /* ---------- rendering: scheda ---------- */
   function renderWeekTabs(c) {
     const el = $('weekTabs'); if (!el) return;
-    if (c.weeks.length < 2 && !c.coach) { el.innerHTML = ''; el.hidden = true; return; }
-    el.hidden = false;
-    el.innerHTML = c.weeks.map((w) => '<button type="button" class="phase-tab' + (w.id === S.weekId ? ' active' : '') + (w._stato !== 'pubblicata' ? ' draft' : '') + '" data-week="' + esc(w.id) + '">' +
-      esc(w.label || w.id) + (w._stato !== 'pubblicata' ? ' · bozza' : '') + '<small>' + esc(w.dates || '') + '</small></button>').join('');
-  }
-  function renderWeekInfo(w) {
-    const el = $('weekInfo'); if (!el) return;
-    if (!w) { el.hidden = true; el.innerHTML = ''; return; }
-    el.hidden = false;
-    el.innerHTML =
-      '<div class="phase-stat"><div class="label">' + esc(w.label || 'Settimana') + '</div><div class="value">' + esc(w.dates || '') + '</div></div>' +
-      '<div class="phase-stat"><div class="label">' + esc(w.phase || 'Fase') + '</div><div class="value">' + esc(w.focus || '') + '</div></div>' +
-      '<div class="phase-stat"><div class="label">Intensità</div><div class="value">' + esc(w.rpe || '—') + '</div></div>' +
-      '<div class="phase-stat"><div class="label">Recupero</div><div class="value">' + esc(w.rest || '—') + '</div></div>';
-  }
-  function renderCoachNote(w) {
-    setHTML('coachNote', w && w._note ? '<div class="note-box coach-note"><div class="label">Nota di ' + esc(COACH) + '</div>' + esc(w._note) + '</div>' : '');
+    const i = c.weeks.findIndex((w) => w.id === S.weekId); const w = c.weeks[i];
+    if (!w) { el.innerHTML = ''; return; }
+    const draft = (x) => (x._stato !== 'pubblicata' ? ' · bozza' : '');
+    const many = c.weeks.length > 1;
+    const nav = (x, icon, label) => '<button type="button" class="ic" aria-label="' + label + '"' + (x ? ' data-week="' + esc(x.id) + '"' : ' disabled') + '>' + ic(icon) + '</button>';
+    el.innerHTML = (many ? nav(c.weeks[i - 1], 'back', 'Settimana precedente') : '') +
+      '<label class="lab"><span class="t"><b>' + esc(w.label || w.id) + '</b> ' + esc((w.dates || '') + draft(w)) + '</span>' +
+      (many ? ic('chev') + '<select id="weekSel" aria-label="Scegli la settimana">' + c.weeks.map((x) => '<option value="' + esc(x.id) + '"' + (x.id === w.id ? ' selected' : '') + '>' + esc((x.label || x.id) + (x.dates ? ', ' + x.dates : '') + draft(x)) + '</option>').join('') + '</select>' : '') +
+      '</label>' + (many ? nav(c.weeks[i + 1], 'chev', 'Settimana successiva') : '');
   }
   function renderNotes(c, w) {
     const cfg = (c.b && c.b.config) || {};
-    if (!w) { setHTML('notes', ''); return; }
+    const box = (key, icon, title, body) => '<details data-note="' + key + '"' + (S.openNotes[key] ? ' open' : '') + '><summary>' + icon + esc(title) + chev + '</summary><div class="bd">' + body + '</div></details>';
+    const facts = [w.rpe ? 'Intensità ' + w.rpe : '', w.rest ? 'recupero ' + w.rest : ''].filter(Boolean).join(', ');
+    const phase = [w.phase, w.focus].filter(Boolean).join(': ');
+    const week = (phase || facts ? '<p>' + (phase ? '<strong>' + esc(phase) + '.</strong> ' : '') + (facts ? esc(facts) + '.' : '') + '</p>' : '') + richBlock(w.note);
     let html = '';
-    if (w.note && w.note.length) html += '<details class="note-box" data-note="week"' + (S.openNotes.week === false ? '' : ' open') + '><summary>Indicazioni della settimana</summary>' + richBlock(w.note) + '</details>';
-    if (cfg.howTo && cfg.howTo.length) html += '<details class="note-box" data-note="how"' + (S.openNotes.how ? ' open' : '') + '><summary>Come funziona il programma</summary>' + richBlock(cfg.howTo) + '</details>';
-    if (cfg.safety && cfg.safety.length) html += '<details class="note-box warn" data-note="safety"' + (S.openNotes.safety ? ' open' : '') + '><summary>Regole di sicurezza</summary>' + richBlock(cfg.safety) + '</details>';
-    setHTML('notes', html ? '<div class="stack">' + html + '</div>' : '');
+    if (week) html += box('week', ic('list'), 'Indicazioni della settimana', week);
+    if (cfg.howTo && cfg.howTo.length) html += box('how', ic('info'), 'Come funziona il programma', richBlock(cfg.howTo));
+    if (cfg.safety && cfg.safety.length) html += box('safety', '<span class="w">' + ic('warn') + '</span>', 'Regole di sicurezza', richBlock(cfg.safety));
+    return html ? '<div class="inf">' + html + '</div>' : '';
   }
+  const shortDay = (d) => { const t = String(d.label || d.id || ''); return t.length > 4 ? t.slice(0, 3) : t; };
+  const dayNum = (d) => { const x = parseISO(d.date); return x ? String(x.getDate()) : ''; };
+  const ciDone = (ci) => !!(ci && (ci.daily || ci.nextSunday || ci.volley || ci.note));
   function renderDayTabs(c, w) {
-    if (!w) { setHTML('dayTabs', ''); return; }
-    const tabs = (w.days || []).map((d) => {
-      const doc = c.docs[w.id + '_' + d.id];
-      return '<button type="button" class="day-tab' + (d.id === S.dayId ? ' active' : '') + '" data-day="' + esc(d.id) + '">' +
-        esc(d.label) + ' ' + esc(shortDate(d.date)) + (doc && doc.done ? '<span class="tick" aria-label="completata">✓</span>' : '') +
-        '<small>' + esc(d.title || '') + '</small></button>';
+    const el = $('dayTabs'); if (!el) return;
+    if (!w) { el.innerHTML = ''; return; }
+    const days = w.days || [];
+    const tabs = days.map((d) => {
+      const doc = c.docs[w.id + '_' + d.id]; const done = doc && doc.done;
+      return '<button type="button" data-day="' + esc(d.id) + '" aria-pressed="' + (d.id === S.dayId) + '" aria-label="' + esc([d.label, shortDate(d.date), d.title].filter(Boolean).join(', ') + (done ? ', completata' : '')) + '">' +
+        esc(shortDay(d)) + '<b>' + esc(dayNum(d)) + (done ? ic('check') : '') + '</b></button>';
     });
-    const ci = c.docs[w.id + '_week'];
-    const ciDone = ci && (ci.daily || ci.nextSunday || ci.volley || ci.note);
-    tabs.push('<button type="button" class="day-tab' + (S.dayId === 'week' ? ' active' : '') + '" data-day="week">Check-in' + (ciDone ? '<span class="tick" aria-label="compilato">✓</span>' : '') + '<small>fine settimana</small></button>');
-    setHTML('dayTabs', tabs.join(''));
+    const ok = ciDone(c.docs[w.id + '_week']);
+    tabs.push('<button type="button" data-day="week" aria-pressed="' + (S.dayId === 'week') + '" aria-label="Check-in di fine settimana' + (ok ? ', compilato' : '') + '">Fine sett.<b class="t">Check-in' + (ok ? ic('check') : '') + '</b></button>');
+    el.className = 'days' + (tabs.length > 5 ? ' many' : '');
+    el.style.setProperty('--n', tabs.length);
+    el.innerHTML = tabs.join('');
+    const on = el.querySelector('[aria-pressed="true"]');
+    if (tabs.length > 5 && on) el.scrollLeft = on.offsetLeft - el.offsetLeft - 80;
   }
   const dis = (c) => (c.readOnly ? ' disabled' : '');
 
-  function renderExercise(c, w, day, ex, idx, doc) {
+  const exMark = (st, idx) => '<span class="n ' + st + '">' + (st === 'd' ? ic('check') : idx + 1) + '</span>';
+  function renderExercise(c, w, day, ex, idx, doc, open) {
     const entry = doc && doc.ex ? doc.ex[ex.key] : null;
-    const badgeMap = { compound: 'Compound', warn: '⚠ Attenzione', iso: 'Isolamento' };
-    const badge = ex.tag && badgeMap[ex.tag] ? '<span class="badge ' + esc(ex.tag) + '">' + badgeMap[ex.tag] + '</span>' : '';
+    const st = exState(ex, entry);
     const base = day.id + '-' + ex.key;
-    let log = '';
-    const prev = ex.log ? previousFor(c, w, day.id, ex.key) : null;
-    if (prev) log += '<p class="prev">' + esc(prev.week.label || 'Settimana precedente') + ': <b>' + esc(prev.text) + '</b></p>';
+    const param = (label, v) => '<div><small>' + label + '</small><b>' + esc(v || '—') + '</b></div>';
+    let body = '<div class="pr">' + param('Serie × rip', ex.sets) + param('Intensità', ex.rpe) + param('Recupero', ex.rest) + '</div>' +
+      (ex.note ? '<p class="nt">' + rich(ex.note) + '</p>' : '');
     if (ex.log) {
-      const fields = logFields(ex); const n = Math.max(1, Math.min(10, ex.log.n || 3));
-      let g = '<div class="log-grid" style="--cols:' + fields.length + '"><span></span>' + fields.map((f) => '<span class="gh">' + FIELD_META[f].label + '</span>').join('');
-      for (let i = 0; i < n; i++) {
+      const fields = logFields(ex); const prev = previousFor(c, w, day.id, ex.key);
+      body += '<div class="g" style="--cols:' + fields.length + '"><span></span><span class="h l">' + (prev ? 'Sett. ' + esc(prev.week.n || weekNum(prev.week.id)) : '') + '</span>' + fields.map((f) => '<span class="h">' + FIELD_META[f].label + '</span>').join('');
+      for (let i = 0; i < setCount(ex); i++) {
         const s = entry && entry.sets && entry.sets[i] ? entry.sets[i] : {};
-        g += '<span class="rl">Serie ' + (i + 1) + '</span>';
-        g += fields.map((f) => '<input type="text" inputmode="' + FIELD_META[f].mode + '" autocomplete="off" aria-label="Serie ' + (i + 1) + ' ' + FIELD_META[f].label + '" id="in-' + esc(base) + '-' + i + '-' + f + '" data-k="set" data-ex="' + esc(ex.key) + '" data-i="' + i + '" data-f="' + f + '" value="' + esc(fmt(s[f])) + '"' + dis(c) + '>').join('');
+        body += '<span class="k">' + (i + 1) + '</span><span>' + esc(prev ? setText(prev.sets[i]) : '') + '</span>' +
+          fields.map((f) => '<input type="text" inputmode="' + FIELD_META[f].mode + '" autocomplete="off" placeholder=" " aria-label="Serie ' + (i + 1) + ' ' + FIELD_META[f].label + '" id="in-' + esc(base) + '-' + i + '-' + f + '" data-k="set" data-ex="' + esc(ex.key) + '" data-i="' + i + '" data-f="' + f + '" value="' + esc(fmt(s[f])) + '"' + dis(c) + '>').join('');
       }
-      log += g + '</div>';
+      body += '</div>';
       if (ex.log.extra) {
-        log += '<div class="field"><label for="ex-' + esc(base) + '-extra">' + esc(ex.log.extra) + '</label><input type="text" autocomplete="off" id="ex-' + esc(base) + '-extra" data-k="exf" data-ex="' + esc(ex.key) + '" data-f="extra" value="' + esc((entry && entry.extra) || '') + '"' + dis(c) + '></div>';
+        body += '<div class="field"><label class="lb" for="ex-' + esc(base) + '-extra">' + esc(ex.log.extra) + '</label><input type="text" autocomplete="off" id="ex-' + esc(base) + '-extra" data-k="exf" data-ex="' + esc(ex.key) + '" data-f="extra" value="' + esc((entry && entry.extra) || '') + '"' + dis(c) + '></div>';
       }
+    } else {
+      body += '<button type="button" class="btn wide" data-act="exdone" data-ex="' + esc(ex.key) + '" aria-pressed="' + (st === 'd') + '"' + dis(c) + '>' + doneLabel(st === 'd') + '</button>';
     }
     const noteVal = entry && entry.note ? entry.note : '';
     const noteOpen = !!noteVal || !!S.openNotes['ex-' + base];
-    let actions = '<div class="ex-actions">';
-    if (!ex.log) actions += '<button type="button" class="btn" data-act="exdone" data-ex="' + esc(ex.key) + '" aria-pressed="' + (entry && entry.done ? 'true' : 'false') + '"' + dis(c) + '>' + (entry && entry.done ? '✓ Fatto' : 'Segna come fatto') + '</button>';
-    if (!noteOpen && !c.readOnly) actions += '<button type="button" class="btn link" data-act="note" data-target="' + esc(base) + '">+ Aggiungi una nota</button>';
-    actions += '</div>';
-    const noteField = '<div class="field"' + (noteOpen ? '' : ' hidden') + ' data-notefield="' + esc(base) + '"><label for="ex-' + esc(base) + '-note">Note (sensazioni, fastidi, profondità)</label><textarea rows="2" id="ex-' + esc(base) + '-note" data-k="exf" data-ex="' + esc(ex.key) + '" data-f="note"' + dis(c) + '>' + esc(noteVal) + '</textarea></div>';
-    return '<article class="exercise-card' + (exComplete(ex, entry) ? ' complete' : '') + '" data-card="' + esc(ex.key) + '">' +
-      '<div class="exercise-header"><div class="exercise-num">' + (idx + 1) + '</div><div class="exercise-name">' + esc(ex.name) + '</div>' + badge + '</div>' +
-      '<div class="exercise-params">' +
-      '<div class="param"><div class="p-label">Serie×Rip</div><div class="p-value">' + esc(ex.sets || '—') + '</div></div>' +
-      '<div class="param"><div class="p-label">Intensità</div><div class="p-value">' + esc(ex.rpe || '—') + '</div></div>' +
-      '<div class="param"><div class="p-label">Recupero</div><div class="p-value">' + esc(ex.rest || '—') + '</div></div></div>' +
-      (ex.note ? '<div class="exercise-note">' + rich(ex.note) + '</div>' : '') +
-      '<div class="ex-log">' + log + actions + noteField + '</div></article>';
+    if (!noteOpen && !c.readOnly) body += '<button type="button" class="btn link" data-act="note" data-target="' + esc(base) + '">Aggiungi una nota</button>';
+    body += '<div class="field"' + (noteOpen ? '' : ' hidden') + ' data-notefield="' + esc(base) + '"><label class="lb" for="ex-' + esc(base) + '-note">Note (sensazioni, fastidi, profondità)</label><textarea rows="2" id="ex-' + esc(base) + '-note" data-k="exf" data-ex="' + esc(ex.key) + '" data-f="note"' + dis(c) + '>' + esc(noteVal) + '</textarea></div>';
+    return '<details class="ex" data-card="' + esc(ex.key) + '"' + (open ? ' open' : '') + '><summary>' + exMark(st, idx) +
+      '<div><b>' + esc(ex.name) + '</b><small>' + esc(exSubline(ex, entry)) + '</small>' + (ex.tag === 'warn' ? '<span class="att">' + ic('warn') + 'Attenzione</span>' : '') + '</div>' + chev + '</summary>' +
+      '<div class="in">' + body + '</div></details>';
   }
+  const doneLabel = (on) => (on ? ic('check') + 'Fatto' : 'Segna come fatto');
+  const sessionLabel = (on) => (on ? ic('check') + 'Seduta completata' : 'Segna la seduta come completata');
   function segButtons(c, act, current, options) {
-    return '<div class="seg">' + options.map((o) => '<button type="button" class="btn" data-act="' + act + '" data-v="' + o[0] + '" aria-pressed="' + (current === o[0] ? 'true' : 'false') + '"' + dis(c) + '>' + esc(o[1]) + '</button>').join('') + '</div>';
+    return '<div class="seg" role="group">' + options.map((o) => '<button type="button" data-act="' + act + '" data-v="' + o[0] + '" aria-pressed="' + (current === o[0]) + '"' + dis(c) + '>' + esc(o[1]) + '</button>').join('') + '</div>';
+  }
+  const painLevel = (v) => (v <= 3 ? 'a' : v <= 6 ? 'o' : 'z');
+  function dateLabel(day, date) {
+    const d = date || day.date;
+    return esc(longDate(d) || 'Scegli la data') + (date && day.date && date !== day.date ? '<small>prevista ' + esc(longDate(day.date)) + '</small>' : '');
   }
   function renderSession(c, w, day) {
     const doc = c.docs[w.id + '_' + day.id] || {};
-    let html = '<section class="session-head"><div><h2>' + esc(day.label) + ' · ' + esc(day.title || '') + '</h2><p>Prevista ' + esc(longDate(day.date)) + '</p></div>' +
-      '<div class="field"><label for="date-' + esc(day.id) + '">Data in cui la fai</label><input type="date" id="date-' + esc(day.id) + '" data-k="s" data-f="date" value="' + esc(doc.date || day.date || '') + '"' + dis(c) + '></div></section>';
     const exs = day.exercises || [];
+    // all'apertura della seduta si parte dal primo esercizio non finito; poi decide chi usa l'app
+    const forId = (c.coach ? S.coachClient + '/' : '') + w.id + '_' + day.id;
+    if (S.openFor !== forId) {
+      const first = exs.find((ex) => exState(ex, doc.ex && doc.ex[ex.key]) !== 'd');
+      S.openFor = forId; S.openEx = first ? first.key : '';
+    }
+    const open = exGroup(day, S.openEx);
+    let html = '<div class="ttl"><h2>' + esc(day.title || day.label || '') + '</h2><label class="dt">' + ic('cal') + '<span id="dateLabel">' + dateLabel(day, doc.date) + '</span>' +
+      '<input type="date" aria-label="Data in cui la fai" id="date-' + esc(day.id) + '" data-k="s" data-f="date" value="' + esc(doc.date || day.date || '') + '"' + dis(c) + '></label></div>' +
+      (w._note ? '<div class="mb"><i aria-hidden="true">' + esc(COACH.slice(0, 2)) + '</i><p>' + esc(w._note) + '</p></div>' : '') + renderNotes(c, w);
     exs.forEach((ex, i) => {
-      const next = exs[i + 1];
-      if (next && next.superset && !ex.superset) html += '<div class="superset-label">⟳ Superset</div>';
-      html += renderExercise(c, w, day, ex, i, doc);
+      const next = exs[i + 1]; const starts = next && next.superset && !ex.superset;
+      if (starts) html += '<div class="ss"><p>Superset: alterna ' + (exGroup(day, ex.key).length === 2 ? 'i due' : 'gli') + ' esercizi</p>';
+      html += renderExercise(c, w, day, ex, i, doc, open.includes(ex.key));
+      if (ex.superset && i > 0 && !(next && next.superset)) html += '</div>';
     });
     const pv = doc.painMax == null ? null : doc.painMax;
     let scale = '<div class="scale" role="group" aria-label="Dolore massimo da 0 a 10">';
-    for (let v = 0; v <= 10; v++) scale += '<button type="button" class="' + (v <= 3 ? 'lo' : v <= 6 ? 'mid' : 'hi') + '" data-act="pain" data-v="' + v + '" aria-pressed="' + (pv === v ? 'true' : 'false') + '"' + dis(c) + '>' + v + '</button>';
-    scale += '</div><div class="scale-legend"><span>0 nessuno</span><span>3 limite accettabile</span><span>10 massimo</span></div>';
-    html += '<section class="panel" aria-label="Fine seduta"><h3>Fine seduta</h3>' +
-      '<p class="hint">Durante l\'esercizio un fastidio fino a 3 su 10 va bene, se la mattina dopo è tornato com\'era prima. Oltre 3, o se il giorno dopo è peggio, nella seduta successiva riduci profondità e carico di quell\'esercizio.</p>' +
-      '<div class="field"><span class="label">Dolore massimo durante la seduta</span>' + scale + '</div>' +
-      '<div class="field"><label for="pw-' + esc(day.id) + '">Dove, e in quale esercizio</label><input type="text" autocomplete="off" placeholder="Es. gluteo destro nel goblet squat, ultima serie" id="pw-' + esc(day.id) + '" data-k="s" data-f="painWhere" value="' + esc(doc.painWhere || '') + '"' + dis(c) + '></div>' +
-      '<div class="field"><span class="label">La mattina dopo (compila il giorno seguente)</span>' +
-      segButtons(c, 'morning', doc.morning || '', [['none', 'Nessun fastidio'], ['same', 'Come prima della seduta'], ['worse', 'Peggio']]) + '</div>' +
-      '<div class="field"><label for="sn-' + esc(day.id) + '">Note sulla seduta</label><textarea rows="2" placeholder="Stanchezza, tempi, cosa è andato bene o male" id="sn-' + esc(day.id) + '" data-k="s" data-f="note"' + dis(c) + '>' + esc(doc.note || '') + '</textarea></div>' +
-      '<button type="button" class="btn done-btn" data-act="done" aria-pressed="' + (doc.done ? 'true' : 'false') + '"' + dis(c) + '>' + (doc.done ? '✓ Seduta completata' : 'Segna la seduta come completata') + '</button></section>';
-    return html;
+    for (let v = 0; v <= 10; v++) scale += '<button type="button" class="' + painLevel(v) + '" data-act="pain" data-v="' + v + '" aria-pressed="' + (pv === v) + '"' + dis(c) + '>' + v + '</button>';
+    scale += '</div><div class="lg"><span>Va bene, se la mattina dopo è come prima</span><span>Nella seduta successiva riduci profondità e carico di quell\'esercizio</span></div>';
+    return html + '<section class="end" id="end" aria-label="Fine seduta"><h3>Fine seduta</h3>' +
+      '<div><span class="lb">Dolore massimo durante la seduta</span>' + scale + '</div>' +
+      '<div><label class="lb" for="pw-' + esc(day.id) + '">Dove, e in quale esercizio</label><input type="text" autocomplete="off" placeholder="Es. gluteo destro nel goblet squat" id="pw-' + esc(day.id) + '" data-k="s" data-f="painWhere" value="' + esc(doc.painWhere || '') + '"' + dis(c) + '></div>' +
+      '<div><span class="lb">La mattina dopo (compila il giorno seguente)</span>' +
+      segButtons(c, 'morning', doc.morning || '', [['none', 'Nessun fastidio'], ['same', 'Come prima'], ['worse', 'Peggio']]) + '</div>' +
+      '<div><label class="lb" for="sn-' + esc(day.id) + '">Note sulla seduta</label><textarea rows="2" placeholder="Stanchezza, tempi, cosa è andato bene o male" id="sn-' + esc(day.id) + '" data-k="s" data-f="note"' + dis(c) + '>' + esc(doc.note || '') + '</textarea></div>' +
+      '<button type="button" class="btn primary wide" id="doneBtn" data-act="done" aria-pressed="' + !!doc.done + '"' + dis(c) + '>' + sessionLabel(doc.done) + '</button></section>';
   }
   function renderCheckin(c, w) {
     const ci = c.docs[w.id + '_week'] || {};
     const cfg = (c.b && c.b.config) || {};
     const showNextSunday = cfg.nextSunday !== false;
-    return '<section class="panel" aria-label="Check-in di fine settimana"><h3>Check-in di fine settimana</h3>' +
-      '<p class="hint">Serve a ' + esc(COACH) + ' per preparare la settimana successiva.</p>' +
-      '<div class="field"><span class="label">Dolore nelle attività quotidiane (camminare, scale, a riposo, di notte)</span>' + segButtons(c, 'ci-daily', ci.daily || '', [['no', 'No'], ['si', 'Sì']]) + '</div>' +
-      '<div class="field"><label for="ci-volley">Sport e attività della settimana</label><input type="text" autocomplete="off" placeholder="Es. 3 allenamenti + partita venerdì, tanti salti mercoledì" id="ci-volley" data-k="ci" data-f="volley" value="' + esc(ci.volley || '') + '"' + dis(c) + '></div>' +
-      (showNextSunday ? '<div class="field"><span class="label">Partita la domenica della prossima settimana</span>' + segButtons(c, 'ci-nextSunday', ci.nextSunday || '', [['no', 'No'], ['si', 'Sì'], ['forse', 'Non so']]) + '</div>' : '') +
-      '<div class="field"><label for="ci-note">Note per ' + esc(COACH) + '</label><textarea rows="3" placeholder="Come ti sei sentito, cosa vuoi chiedere" id="ci-note" data-k="ci" data-f="note"' + dis(c) + '>' + esc(ci.note || '') + '</textarea></div></section>';
+    return '<div class="ttl"><h2>Com\'è andata la settimana</h2></div><section class="end" aria-label="Check-in di fine settimana">' +
+      '<p>Serve a ' + esc(COACH) + ' per preparare la settimana successiva.</p>' +
+      '<div><span class="lb">Dolore nelle attività quotidiane</span><span class="sub">Camminare, scale, a riposo, di notte</span>' + segButtons(c, 'ci-daily', ci.daily || '', [['no', 'No'], ['si', 'Sì']]) + '</div>' +
+      '<div><label class="lb" for="ci-volley">Sport e attività della settimana</label><input type="text" autocomplete="off" placeholder="Es. 3 allenamenti e una partita" id="ci-volley" data-k="ci" data-f="volley" value="' + esc(ci.volley || '') + '"' + dis(c) + '></div>' +
+      (showNextSunday ? '<div><span class="lb">Partita la domenica della prossima settimana</span>' + segButtons(c, 'ci-nextSunday', ci.nextSunday || '', [['no', 'No'], ['si', 'Sì'], ['forse', 'Non so']]) + '</div>' : '') +
+      '<div><label class="lb" for="ci-note">Note per ' + esc(COACH) + '</label><textarea rows="4" placeholder="Come ti sei sentito, cosa vuoi chiedere" id="ci-note" data-k="ci" data-f="note"' + dis(c) + '>' + esc(ci.note || '') + '</textarea></div></section>';
   }
   function renderDay(c, w) {
     if (!w) { setHTML('dayView', ''); return; }
-    const who = c.coach && !c.readOnly ? '<div class="banner coach-edit">Stai compilando per <strong>' + esc(c.b.cliente.nome) + '</strong>: i dati finiscono nella sua scheda e li vede anche lui.' +
+    const who = c.coach && !c.readOnly ? '<div class="banner warn slim">Stai compilando per <strong>' + esc(c.b.cliente.nome) + '</strong>: i dati li vede anche il cliente.' +
       (w._stato !== 'pubblicata' ? ' Questa settimana è ancora in bozza.' : '') + '</div>' : '';
     if (S.dayId === 'week') { setHTML('dayView', who + renderCheckin(c, w)); return; }
     const day = (w.days || []).find((d) => d.id === S.dayId);
     setHTML('dayView', day ? who + renderSession(c, w, day) : '');
   }
+  function renderBar(c, w) {
+    const el = $('bar'); if (!el) return;
+    const day = w && (w.days || []).find((d) => d.id === S.dayId);
+    el.hidden = !day; if (!day) return;
+    const doc = c.docs[w.id + '_' + day.id]; const st = dayStates(day, doc);
+    el.innerHTML = '<div class="pg"><div class="prog">' + doneText(st) + segBar(st) + '</div><button type="button" class="btn" data-act="to-end">' + (doc && doc.done ? 'Completata' : 'Fine seduta') + '</button></div>';
+  }
+  /* aggiorna segni e barra senza ridisegnare i campi in cui si sta scrivendo */
   function refreshIndicators() {
-    if (!canEdit()) return;
+    if (!canEdit() || (S.role === 'coach' && S.coachView !== 'day')) return;
     const c = ctx(); const w = curWeek(c); if (!w) return;
-    const day = (w.days || []).find((d) => d.id === S.dayId);
-    if (day) {
-      const doc = c.docs[w.id + '_' + day.id];
-      for (const ex of day.exercises || []) {
-        const card = document.querySelector('[data-card="' + CSS.escape(ex.key) + '"]');
-        if (card) card.classList.toggle('complete', exComplete(ex, doc && doc.ex && doc.ex[ex.key]));
-      }
-    }
+    const day = (w.days || []).find((d) => d.id === S.dayId); if (!day) return;
+    const doc = c.docs[w.id + '_' + day.id];
+    (day.exercises || []).forEach((ex, i) => {
+      const card = document.querySelector('[data-card="' + CSS.escape(ex.key) + '"]'); if (!card) return;
+      const entry = doc && doc.ex && doc.ex[ex.key];
+      card.querySelector('.n').outerHTML = exMark(exState(ex, entry), i);
+      card.querySelector('summary small').textContent = exSubline(ex, entry);
+    });
+    renderBar(c, w);
+  }
+  /* apre un esercizio (o il suo superset) e chiude gli altri, tenendo fermo sullo schermo quello toccato */
+  function openExercise(key, anchor) {
+    const c = ctx(); const w = curWeek(c); const day = w && (w.days || []).find((d) => d.id === S.dayId); if (!day) return;
+    S.openEx = key;
+    const keys = exGroup(day, key); const y = anchor.getBoundingClientRect().top;
+    document.querySelectorAll('#dayView .ex').forEach((d) => {
+      const v = keys.includes(d.dataset.card);
+      if (!v && d.open && d.contains(document.activeElement)) document.activeElement.blur();
+      d.open = v;
+    });
+    window.scrollBy(0, anchor.getBoundingClientRect().top - y);
   }
 
   /* ---------- rendering: coach ---------- */
   function morningLabel(v) { return ({ none: 'nessun fastidio', same: 'come prima', worse: 'peggio' })[v] || ''; }
-  function painChip(v) { if (v == null) return ''; const k = v <= 3 ? 'ok' : v <= 6 ? 'warn' : 'bad'; return '<span class="chip ' + k + '">dolore ' + esc(v) + '/10</span>'; }
 
   function importPanel(withClose) {
     const u = S.ui;
@@ -638,7 +704,7 @@
     let html = '<section class="panel" aria-label="Incolla da Claude"><h2>Incolla da Claude</h2>' +
       '<p class="hint">Incolla il blocco che ti ha preparato Claude (nuovo cliente, settimana o regole). Prima di salvare vedi cosa contiene.</p>' +
       '<textarea id="importText" data-k="import" rows="6" placeholder="Incolla qui…">' + esc(u.importText) + '</textarea>';
-    if (u.importError) html += '<p class="hint" style="color:var(--color-danger-text)">' + esc(u.importError) + '</p>';
+    if (u.importError) html += '<p class="hint err">' + esc(u.importError) + '</p>';
     if (u.parsed) {
       html += '<div class="confirm"><span>' + esc(describeImport(u.parsed)) + '</span><div class="row"><button type="button" class="btn primary" data-act="c-import-do"' + (u.busy ? ' disabled' : '') + '>Salva</button><button type="button" class="btn" data-act="c-import-reset">Annulla</button></div></div>';
     } else {
@@ -683,54 +749,60 @@
     void u;
   }
 
+  /* messaggio di conferma accanto al comando usato: in alto oppure in "Link e accesso" */
+  const copiedMsg = (place) => (S.ui.copied && (S.ui.copiedAt || 'top') === place ? S.ui.copied : '');
   function renderClientTools() {
-    const u = S.ui; const m = S.coachMeta;
-    let html = '';
-    if (u.importOpen) html += importPanel(true);
-    let access = '';
-    if (m) {
-      if (u.confirm === 'deactivate') access = '<div class="confirm"><span>' + (m.attivo ? 'Disattivare l\'accesso? Il cliente non potrà più aprire la scheda finché non lo riattivi.' : 'Riattivare l\'accesso con il link attuale?') + '</span><div class="row"><button type="button" class="btn danger" data-act="c-active-yes">' + (m.attivo ? 'Disattiva' : 'Riattiva') + '</button><button type="button" class="btn" data-act="cancel">Annulla</button></div></div>';
-      else if (u.confirm === 'newcode') access = '<div class="confirm"><span>Generare un nuovo link? Quello vecchio smette subito di funzionare e dovrai mandare quello nuovo al cliente.</span><div class="row"><button type="button" class="btn danger" data-act="c-newcode-yes">Genera nuovo link</button><button type="button" class="btn" data-act="cancel">Annulla</button></div></div>';
-    }
-    html += '<section class="panel" aria-label="Strumenti"><div class="row">' +
-      '<button type="button" class="btn" data-act="c-copylink"' + (m ? '' : ' disabled') + '>Copia link del cliente</button>' +
-      '<button type="button" class="btn" data-act="c-export"' + (S.coachBundle ? '' : ' disabled') + '>Copia dati per Claude</button>' +
-      (u.importOpen ? '' : '<button type="button" class="btn" data-act="c-import-open">Incolla da Claude</button>') +
-      '<button type="button" class="btn" data-act="c-refresh">Aggiorna</button></div>' +
-      (u.copied ? '<p class="hint">' + esc(u.copied) + '</p>' : '') +
-      (m ? '<div class="row"><span class="chip ' + (m.attivo ? 'ok' : 'bad') + '">accesso ' + (m.attivo ? 'attivo' : 'disattivato') + '</span><button type="button" class="btn link" data-act="c-active">' + (m.attivo ? 'Disattiva accesso' : 'Riattiva accesso') + '</button><button type="button" class="btn link" data-act="c-newcode">Genera nuovo link</button></div>' : '') +
-      access + '</section>';
-    setHTML('tools', html);
+    const u = S.ui; const m = S.coachMeta; const off = S.coachBundle ? '' : ' disabled';
+    setHTML('tools', (copiedMsg('top') ? '<div class="banner good slim" role="status">' + esc(copiedMsg('top')) + '</div>' : '') +
+      '<section class="sec" aria-label="Scambio con Claude">' + importPanel(true) +
+      '<div class="pair"><button type="button" class="btn" data-act="c-export"' + off + '>' + ic('copy') + 'Copia dati per Claude</button>' +
+      (u.importOpen ? '' : '<button type="button" class="btn" data-act="c-import-open">' + ic('paste') + 'Incolla da Claude</button>') + '</div></section>');
+    if (!m) { setHTML('access', ''); return; }
+    let ask = '';
+    if (u.confirm === 'deactivate') ask = '<div class="confirm"><span>' + (m.attivo ? 'Disattivare l\'accesso? Il cliente non potrà più aprire la scheda finché non lo riattivi.' : 'Riattivare l\'accesso con il link attuale?') + '</span><div class="row"><button type="button" class="btn danger" data-act="c-active-yes">' + (m.attivo ? 'Disattiva' : 'Riattiva') + '</button><button type="button" class="btn" data-act="cancel">Annulla</button></div></div>';
+    else if (u.confirm === 'newcode') ask = '<div class="confirm"><span>Generare un nuovo link? Quello vecchio smette subito di funzionare e dovrai mandare quello nuovo al cliente.</span><div class="row"><button type="button" class="btn danger" data-act="c-newcode-yes">Genera nuovo link</button><button type="button" class="btn" data-act="cancel">Annulla</button></div></div>';
+    setHTML('access', '<section class="sec"><h3>Link e accesso</h3><p class="hint' + (m.attivo ? '' : ' err') + '">Accesso ' + (m.attivo ? 'attivo' : 'disattivato') + '</p>' +
+      (copiedMsg('link') ? '<p class="hint" role="status" style="color:var(--ok)">' + esc(copiedMsg('link')) + '</p>' : '') +
+      '<div class="lk"><button type="button" class="btn link" data-act="c-copylink">Copia link del cliente</button>' +
+      '<button type="button" class="btn link" data-act="c-newcode">Genera nuovo link</button>' +
+      '<button type="button" class="btn link' + (m.attivo ? ' red' : '') + '" data-act="c-active">' + (m.attivo ? 'Disattiva accesso' : 'Riattiva accesso') + '</button></div>' + ask + '</section>');
   }
 
   function renderDraftBar(c, w) {
     if (!w || w._stato === 'pubblicata') { setHTML('draftBar', ''); return; }
     const u = S.ui;
-    setHTML('draftBar', '<div class="banner warn"><div class="stack"><span><strong>Bozza: il cliente non la vede.</strong> Controllala qui sotto: è esattamente quello che vedrà.</span>' +
+    setHTML('draftBar', '<div class="banner warn"><strong>Bozza: il cliente non la vede.</strong> Apri una seduta per controllarla: è esattamente quello che vedrà.' +
       (u.confirm === 'publish'
         ? '<div class="row"><span>Pubblicare ' + esc(w.label || w.id) + '? Il cliente la trova subito aprendo l\'app.</span><button type="button" class="btn primary" data-act="c-publish-yes"' + (u.busy ? ' disabled' : '') + '>Pubblica</button><button type="button" class="btn" data-act="cancel">Annulla</button></div>'
-        : '<div class="row"><button type="button" class="btn primary" data-act="c-publish">Pubblica questa settimana</button></div>') +
-      '</div></div>');
+        : '<div class="row"><button type="button" class="btn primary wide" data-act="c-publish">Pubblica questa settimana</button></div>') +
+      '</div>');
   }
 
   function renderSummary(c, w) {
     if (!w) { setHTML('summary', ''); return; }
     const rows = (w.days || []).map((d) => {
-      const p = dayProgress(c, w, d); const doc = p.doc || {};
-      return '<div class="sum-row"><b>' + esc(d.label) + ' ' + esc(shortDate(d.date)) + '</b><span>' + p.done + '/' + p.total + ' esercizi</span>' +
-        (doc.done ? '<span class="chip ok">completata ' + esc(longDate(doc.date || d.date)) + '</span>' : '<span class="chip">da fare</span>') + painChip(doc.painMax) +
-        (doc.morning ? '<span class="chip ' + (doc.morning === 'worse' ? 'bad' : 'ok') + '">mattina dopo: ' + esc(morningLabel(doc.morning)) + '</span>' : '') +
-        (doc.painWhere ? '<span>' + esc(doc.painWhere) + '</span>' : '') + '</div>';
+      const doc = c.docs[w.id + '_' + d.id] || {}; const st = dayStates(d, doc);
+      const more = [
+        doc.done && doc.date && doc.date !== d.date ? 'Fatta ' + esc(longDate(doc.date)) : '',
+        doc.painWhere ? esc(doc.painWhere) : '',
+        doc.morning ? '<span class="' + (doc.morning === 'worse' ? 'z' : '') + '">Mattina dopo: ' + esc(morningLabel(doc.morning)) + '</span>' : ''
+      ].filter(Boolean).join('. ');
+      return '<button type="button" class="rw" data-openday="' + esc(d.id) + '"><span><b>' + esc(shortDay(d) + ' ' + dayNum(d)) + '</b><small>' + (doc.done ? 'fatta' : st.some(Boolean) ? 'in corso' : 'da fare') + '</small></span>' +
+        '<span><small>' + doneText(st) + '</small>' + segBar(st) + '</span>' +
+        '<span class="pn">' + (doc.painMax != null ? 'dolore<b class="' + painLevel(doc.painMax) + '">' + esc(doc.painMax) + '/10</b>' : '') + '</span>' + ic('chev') + '</button>' + (more ? '<p>' + more + '</p>' : '');
     }).join('');
     const ci = c.docs[w.id + '_week'] || {};
     const bits = [];
-    if (ci.daily) bits.push('<span class="chip ' + (ci.daily === 'si' ? 'bad' : 'ok') + '">dolore quotidiano: ' + (ci.daily === 'si' ? 'sì' : 'no') + '</span>');
-    if (ci.nextSunday) bits.push('<span class="chip ' + (ci.nextSunday === 'si' ? 'warn' : '') + '">partita domenica prossima: ' + esc({ si: 'sì', no: 'no', forse: 'non so' }[ci.nextSunday] || '') + '</span>');
-    setHTML('summary', '<section class="panel" aria-label="Riepilogo"><h2>Riepilogo ' + esc(w.label || w.id) + '</h2><div class="sum-rows">' + rows +
-      '<div class="sum-row"><b>Check-in</b>' + (bits.join('') || '<span>non compilato</span>') + (ci.note ? '<span>' + esc(ci.note) + '</span>' : '') + '</div></div>' +
-      '<div class="field"><label for="coachText">Nota per ' + esc(c.b.cliente.nome.split(' ')[0]) + ' (la vede in cima alla settimana)</label>' +
-      '<textarea id="coachText" data-k="coach" rows="3" placeholder="Es. ottimo controllo, sabato aumenta il goblet di 2 kg">' + esc(w._note || '') + '</textarea>' +
-      '<p class="hint" id="noteState"></p></div></section>');
+    if (ci.daily) bits.push('<span class="' + (ci.daily === 'si' ? 'z' : '') + '">Dolore quotidiano: ' + (ci.daily === 'si' ? 'sì' : 'no') + '</span>');
+    if (ci.nextSunday) bits.push('Partita domenica prossima: ' + esc({ si: 'sì', no: 'no', forse: 'non so' }[ci.nextSunday] || ''));
+    if (ci.volley) bits.push(esc(ci.volley));
+    if (ci.note) bits.push(esc(ci.note));
+    const first = esc(c.b.cliente.nome.split(' ')[0]);
+    setHTML('summary', '<section class="sec" aria-label="Riepilogo"><h3>Riepilogo</h3>' + rows +
+      '<button type="button" class="rw ci" data-openday="week"><b>Check-in</b><small>' + (ciDone(ci) ? 'compilato' : 'non compilato') + '</small>' + ic('chev') + '</button>' + (bits.length ? '<p>' + bits.join('. ') + '</p>' : '') + '</section>' +
+      '<section class="sec"><label class="lb" for="coachText">Nota per ' + first + '</label>' +
+      '<textarea id="coachText" data-k="coach" rows="3" placeholder="La vede in cima alla settimana">' + esc(w._note || '') + '</textarea>' +
+      '<p class="hint" id="noteState" role="status"></p></section>');
   }
 
   /* ---------- esportazione per Claude ---------- */
@@ -792,19 +864,31 @@
     }
   }
 
+  function openWeek(id) {
+    const c = ctx(); S.weekId = id; S.weekManual = !c.coach && id !== c.current; S.dayId = null; S.ui.confirm = null;
+    if (!c.coach) store.set(K.view, { weekId: S.weekId, dayId: S.dayId });
+    renderAll(true);
+  }
+  document.addEventListener('change', (ev) => { if (ev.target.id === 'weekSel') openWeek(ev.target.value); });
+
   document.addEventListener('click', async (ev) => {
     const wk = ev.target.closest('[data-week]');
-    if (wk) {
-      const c = ctx(); S.weekId = wk.dataset.week; S.weekManual = !c.coach && S.weekId !== c.current; S.dayId = null; S.ui.confirm = null;
-      if (!c.coach) store.set(K.view, { weekId: S.weekId, dayId: S.dayId });
-      renderAll(true); return;
+    if (wk) { openWeek(wk.dataset.week); return; }
+    const sm = ev.target.closest('.ex > summary');
+    if (sm) {
+      ev.preventDefault();
+      const card = sm.parentElement;
+      if (!card.open) openExercise(card.dataset.card, sm);
+      else if (!card.closest('.ss')) openExercise('', sm);   // nel superset restano aperti finché non si passa a un altro esercizio
+      return;
     }
+    const od = ev.target.closest('[data-openday]');
+    if (od) { S.dayId = od.dataset.openday; S.coachView = 'day'; S.ui.confirm = null; S.ui.copied = ''; renderAll(true); window.scrollTo(0, 0); return; }
     const dy = ev.target.closest('[data-day]');
     if (dy) {
       S.dayId = dy.dataset.day;
       if (S.role === 'cliente') store.set(K.view, { weekId: S.weekId, dayId: S.dayId });
-      renderAll(true);
-      const t = $('dayTabs'); if (t) window.scrollTo({ top: t.getBoundingClientRect().top + window.scrollY - 12, behavior: 'smooth' });
+      renderAll(true); window.scrollTo(0, 0);
       return;
     }
     const btn = ev.target.closest('[data-act]');
@@ -812,6 +896,7 @@
     const act = btn.dataset.act;
 
     // comuni
+    if (act === 'to-end') { const e = $('end'); if (e) e.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); return; }
     if (act === 'logout') { S.ui.confirm = 'logout'; flushAll(); renderFooter(); return; }
     if (act === 'logout-yes') {
       if (unsentCount() && btn.dataset.lose !== '1') { renderFooter(); return; }
@@ -840,7 +925,7 @@
     const doc = ensureSession(w.id, S.dayId); const id = w.id + '_' + S.dayId;
     if (act === 'exdone') {
       const e = ensureEx(doc, btn.dataset.ex); e.done = !e.done;
-      btn.setAttribute('aria-pressed', String(e.done)); btn.textContent = e.done ? '✓ Fatto' : 'Segna come fatto';
+      btn.setAttribute('aria-pressed', String(e.done)); btn.innerHTML = doneLabel(e.done);
     } else if (act === 'pain') {
       const v = Number(btn.dataset.v); doc.painMax = doc.painMax === v ? null : v;
       btn.parentElement.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.v) === doc.painMax)));
@@ -849,15 +934,16 @@
       btn.parentElement.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === doc.morning)));
     } else if (act === 'done') {
       doc.done = !doc.done;
-      btn.setAttribute('aria-pressed', String(doc.done)); btn.textContent = doc.done ? '✓ Seduta completata' : 'Segna la seduta come completata';
+      btn.setAttribute('aria-pressed', String(doc.done)); btn.innerHTML = sessionLabel(doc.done);
       touch(id); renderDayTabs(ctx(), w); return;
     } else return;
     touch(id);
   });
 
   async function coachAction(act, btn) {
-    const u = S.ui;
+    const u = S.ui; u.copiedAt = act === 'c-copylink' || act === 'c-newcode-yes' ? 'link' : act === 'c-export' || act === 'c-publish-yes' || act === 'c-import-do' ? 'top' : u.copiedAt;
     if (act === 'c-open') { S.coachClient = btn.dataset.id; S.coachBundle = null; S.coachMeta = null; u.copied = ''; u.msg = ''; u.confirm = null; go('coach-client'); loadCoachClient(S.coachClient); return; }
+    if (act === 'c-back' && S.coachView === 'day') { S.coachView = 'sum'; renderAll(true); window.scrollTo(0, 0); return; }
     if (act === 'c-back') { S.coachClient = null; S.coachBundle = null; u.copied = ''; u.msg = ''; u.confirm = null; u.importOpen = false; go('coach-home'); refreshCoachList(); return; }
     if (act === 'c-refresh') { u.msg = ''; if (S.screen === 'coach-home') refreshCoachList(); else loadCoachClient(S.coachClient); return; }
     if (act === 'c-import-open') { u.importOpen = true; u.importText = ''; u.parsed = null; u.importError = ''; renderAll(true); const t = $('importText'); if (t) t.focus(); return; }
@@ -910,32 +996,42 @@
     }
   }
 
-  const noteTimer = { t: null, busy: false, again: false };
+  /* nota del coach: si salva da sola; testo, cliente e settimana si fissano mentre si scrive, così cambiare pagina non la perde */
+  const noteTimer = { t: null, busy: false, pending: null };
+  function keepPendingNote() {
+    const p = noteTimer.pending; if (!p || !S.coachBundle || S.coachClient !== p.cliente) return;
+    const wk = (S.coachBundle.weeks || []).find((w) => w.id === p.settimana); if (wk) wk.note = p.testo;
+  }
   async function saveCoachNote() {
-    if (noteTimer.busy) { noteTimer.again = true; return; }
-    const ta = $('coachText'); if (!ta || !S.coachBundle) return;
-    noteTimer.busy = true;
-    const week = S.weekId; const text = ta.value;
-    const st = $('noteState'); if (st) st.textContent = 'Salvataggio…';
-    try {
-      await api('nota', { cliente: S.coachClient, settimana: week, testo: text });
-      const wk = (S.coachBundle.weeks || []).find((w) => w.id === week); if (wk) wk.note = text;
-      const st2 = $('noteState'); if (st2) st2.textContent = 'Nota salvata.';
-    } catch (e) { const st3 = $('noteState'); if (st3) st3.textContent = 'Nota non salvata: ' + (e.code === 'rete' ? 'connessione assente.' : e.message); }
+    if (noteTimer.busy || !noteTimer.pending) return;
+    const p = noteTimer.pending; noteTimer.busy = true;
+    const say = (t) => { const st = $('noteState'); if (st && S.coachClient === p.cliente && S.weekId === p.settimana) st.textContent = t; };
+    say('Salvataggio…');
+    try { await api('nota', { cliente: p.cliente, settimana: p.settimana, testo: p.testo }); say('Nota salvata.'); }
+    catch (e) { say('Nota non salvata: ' + (e.code === 'rete' ? 'connessione assente.' : e.message)); }
     noteTimer.busy = false;
-    if (noteTimer.again) { noteTimer.again = false; saveCoachNote(); }
+    if (noteTimer.pending === p) noteTimer.pending = null; else saveCoachNote();
   }
 
   document.addEventListener('input', (ev) => {
     const el = ev.target; const k = el.dataset && el.dataset.k;
     if (!k) return;
     if (k === 'import') { S.ui.importText = el.value; return; }
-    if (k === 'coach') { clearTimeout(noteTimer.t); noteTimer.t = setTimeout(saveCoachNote, 1200); return; }
+    if (k === 'coach') {
+      if (!S.coachBundle) return;
+      const old = noteTimer.pending;
+      if (old && (old.cliente !== S.coachClient || old.settimana !== S.weekId)) saveCoachNote();
+      noteTimer.pending = { cliente: S.coachClient, settimana: S.weekId, testo: el.value }; keepPendingNote();
+      clearTimeout(noteTimer.t); noteTimer.t = setTimeout(saveCoachNote, 1200); return;
+    }
     if (!canEdit()) return;
     const c = ctx(); const w = curWeek(c); if (!w) return;
     if (k === 'ci') { ensureCheckin(w.id)[el.dataset.f] = el.value; touch(w.id + '_week'); return; }
     const doc = ensureSession(w.id, S.dayId); const id = w.id + '_' + S.dayId;
-    if (k === 's') doc[el.dataset.f] = el.value;
+    if (k === 's') {
+      doc[el.dataset.f] = el.value;
+      if (el.dataset.f === 'date') { const day = (w.days || []).find((d) => d.id === S.dayId); if (day) setHTML('dateLabel', dateLabel(day, el.value)); }
+    }
     else if (k === 'exf') ensureEx(doc, el.dataset.ex)[el.dataset.f] = el.value;
     else if (k === 'set') {
       const e = ensureEx(doc, el.dataset.ex); const i = Number(el.dataset.i);

@@ -3,8 +3,8 @@
   "short_name": "Allenamento",
   "description": "Programma settimanale e diario di allenamento.",
   "display": "standalone",
-  "background_color": "#f5f5f5",
-  "theme_color": "#1D9E75",
+  "background_color": "#1F4E5A",
+  "theme_color": "#1F4E5A",
   "lang": "it",
   "icons": [
     { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
